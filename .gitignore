@@ -1,0 +1,6 @@
+*.log
+AGENTS.md
+.codegraph/
+__pycache__/
+db/
+

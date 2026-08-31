@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>A股K线展示</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "WenQuanYi Zen Hei", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+    background: #f4f6f8; color: #222; padding: 20px;
+  }
+  h1 { font-size: 22px; margin-bottom: 6px; }
+  .subtitle { color: #777; font-size: 13px; margin-bottom: 16px; }
+  .controls {
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+    background: #fff; padding: 12px 16px; border-radius: 8px;
+    box-shadow: 0 1px 3px rgba(0,0,0,.08); margin-bottom: 14px;
+  }
+  .controls label { font-size: 13px; color: #555; }
+  .controls input[type="date"] {
+    padding: 6px 8px; border: 1px solid #ccc; border-radius: 6px; font-size: 13px;
+  }
+  .controls input[type="text"] {
+    padding: 6px 8px; border: 1px solid #ccc; border-radius: 6px; font-size: 13px; width: 180px;
+  }
+  button {
+    padding: 7px 16px; border: none; border-radius: 6px; cursor: pointer;
+    font-size: 13px; background: #e03e3e; color: #fff;
+  }
+  button:hover { opacity: .88; }
+  button.secondary { background: #4a90d9; }
+  #status { font-size: 12px; color: #888; margin-left: auto; }
+  #status.error { color: #d33; }
+  #chart-wrap {
+    background: #fff; padding: 12px; border-radius: 8px;
+    box-shadow: 0 1px 3px rgba(0,0,0,.08); overflow-x: auto;
+  }
+  #chart-img { display: block; width: 100%; max-width: 1100px; height: auto; user-select: none; }
+  .hint { font-size: 12px; color: #999; margin-top: 8px; }
+</style>
+</head>
+<body>
+  <h1>A股股票K线展示系统</h1>
+  <div class="subtitle">数据源: akshare (SQLite 缓存) · 前后端 SSE 实时通信</div>
+
+  <div class="controls">
+    <label>开始日期
+      <input type="date" id="start-date">
+    </label>
+    <label>结束日期
+      <input type="date" id="end-date">
+    </label>
+    <label>股票
+      <input type="text" id="stock-input" list="stock-list" placeholder="输入代码或名称">
+      <datalist id="stock-list"></datalist>
+    </label>
+    <button type="button" id="load-btn">加载</button>
+    <button type="button" id="save-btn" class="secondary">保存图片</button>
+    <span id="status">连接中…</span>
+  </div>
+
+  <div id="chart-wrap">
+    <img id="chart-img" alt="K线图">
+  </div>
+  <div class="hint">提示：鼠标在K线图上移动时，虚线定位到对应交易日，并在鼠标旁显示当天价格；加载后保持 SSE 长连接实时接收更新。</div>
+
+  <script src="/static/js/stock.js"></script>
+</body>
+</html>

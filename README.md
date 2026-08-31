@@ -1,0 +1,121 @@
+# A股股票价格展示系统
+
+前后端分离的 A 股（中国大陆）K 线展示系统：
+
+- 后端 Python/Flask，提供 REST API 与 SSE（Server-Sent Events）实时推送；
+- 前端原生 JS，展示个股 K 线图，鼠标悬停显示十字线（`ax.axvline()` 虚线 + 价格矩形阴影）；
+- 行情数据来自 akshare，SQLite 本地缓存（缓存优先，缺失区间自动补齐）；
+- 内置 MCP 服务端：Streamable HTTP（Stateless）Transport、List/Tool 返回纯 JSON，供外部 MCP 客户端查询单日行情。
+
+## 目录结构
+
+```
+A-shares.py                 # 主入口：启动 Web + MCP 两个服务
+modules/
+  logger.py                 # 日志（控制台 + 轮转文件 logs/app.log）
+  db.py                     # SQLite 数据层（stocks / stock_daily 两张表）
+  stock_data.py             # akshare 拉取、缓存策略、单日价查询 lookup_price
+  plot.py                   # matplotlib K 线渲染（含分时悬停线）
+  app.py                    # Flask 应用：REST API + SSE Broadcaster
+mcp_server/
+  stock_mcp.py              # MCP 服务端：query_stock_price 工具
+web/
+  index.html                # 前端页面
+  static/js/stock.js        # 前端逻辑（SSE 订阅、悬停换算、图片保存）
+db/                         # 运行时生成：stock.db + charts/*.png
+test/                       # pytest 测试（44 个）
+```
+
+## 安装
+
+Python 3.12+，依赖：
+
+```bash
+pip install flask akshare matplotlib mcp pandas
+```
+
+中文字体：系统需安装 CJK 字体（如 `fonts-wqy-zenhei`），否则 K 线图中文会显示为方框。
+
+## 运行
+
+```bash
+python3 A-shares.py
+```
+
+默认行为：
+
+1. 启动时预加载全部 A 股近一年日线数据（控制台显示 tqdm 进度条），已缓存的部分跳过；
+2. 启动 Web 服务（默认端口 **7776**）与 MCP 服务（默认端口 **8005**）；
+3. 浏览器访问 `http://localhost:7776`。
+
+### 命令行参数
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `--host` | `127.0.0.1` | 监听地址 |
+| `--port` | `7776` | Web 前端端口 |
+| `--mcp-port` | `8005` | MCP 服务端口 |
+| `--db` | `db/stock.db` | SQLite 数据库路径 |
+| `--preload-start` | 今天-1年 | 预加载开始日期 |
+| `--preload-end` | 今天 | 预加载结束日期 |
+| `--no-preload` | — | 跳过启动预加载（K 线数据按需拉取） |
+
+## 前端操作
+
+1. 股票下拉框：输入代码或名称（如 `000001` 或 `平安银行`）可搜索选择；
+2. 选择开始/结束日期，点击「查询」渲染 K 线图；
+3. 鼠标悬停：显示当日十字线与 OHLC 价格框（防抖 50ms，经 SSE 推送，无页面刷新）；
+4. 「保存图片」：将当前 K 线图保存为 `db/charts/{code}_{start}_{end}.png`。
+
+数据缺失时后端自动通过 akshare 补齐并写入缓存，无需手动处理。
+
+## MCP 服务
+
+- Transport：Streamable HTTP（Stateless），端点 `/mcp`，请求/响应均为 JSON；
+- 端口：默认 8005（`--mcp-port` 可改）；
+- 工具：`query_stock_price(stock, date)`
+  - `stock`：6 位股票代码或股票名称；
+  - `date`：`YYYY-MM-DD` 或 `YYYYMMDD`；
+  - 查询日期超过当天 → 返回错误；该日无交易数据 → 返回空对象；
+  - 当日数据本地缺失时自动通过 akshare 补齐。
+
+手动测试（客户端初始化后调用工具）：
+
+```bash
+# initialize
+curl -N -X POST http://127.0.0.1:8005/mcp \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}'
+
+# tools/call
+curl -N -X POST http://127.0.0.1:8005/mcp \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"query_stock_price","arguments":{"stock":"000001","date":"2024-01-03"}}}'
+```
+
+## 测试
+
+```bash
+python3 -m pytest test/ -v
+```
+
+44 个测试覆盖：SQLite 数据层、缓存策略（命中/补齐/去重）、`lookup_price` 边界（未来日期报错、按名称查询、非交易日空结果）、MCP 工具 JSON 契约、Flask 端点（含 SSE 首帧与广播）。
+
+## 日志
+
+运行日志写入 `logs/app.log`（按大小轮转），同时输出到控制台。级别为 INFO。
+
+## 接口一览
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/` | 前端页面 |
+| GET | `/static/js/<filename>` | 前端脚本 |
+| GET | `/api/stocks` | 全部股票代码/名称 |
+| POST | `/api/chart` | 渲染 K 线并 SSE 广播（body: code/start/end/hover） |
+| GET | `/api/chart` | 同 POST，参数走 query string |
+| POST | `/api/save-chart` | 保存 K 线图 PNG（body: code/start/end） |
+| GET | `/api/stream` | SSE 流（订阅 chart 事件，15s 心跳） |
+| POST | `/mcp` | MCP Streamable HTTP 端点 |

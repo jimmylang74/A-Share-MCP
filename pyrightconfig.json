@@ -1,0 +1,5 @@
+{
+  "include": ["."],
+  "exclude": ["**/__pycache__", "db", "logs", "web", "test"],
+  "typeCheckingMode": "standard"
+}
