@@ -81,17 +81,28 @@ function currentRange() {
   return { start, end };
 }
 
+/* 加载对话框: 显隐 + 进度文本 */
+function setLoading(show, detail) {
+  const ov = $("loading-overlay");
+  if (!ov) return;
+  ov.classList.toggle("show", !!show);
+  ov.setAttribute("aria-hidden", show ? "false" : "true");
+  if (detail != null) $("loading-detail").textContent = detail;
+}
+
 /* 请求 K 线数据并渲染 */
 async function requestChart() {
   const { start, end } = currentRange();
   const code = currentCode();
+  setLoading(true, `${code} ${start} ~ ${end}`);
   setStatus("加载中…");
   try {
     const res = await fetch(
       `/api/kline?code=${encodeURIComponent(code)}&start=${start}&end=${end}`
     );
+    setLoading(true, "正在渲染K线图…");
     const data = await res.json();
-    if (data.error) { setStatus(data.error, true); return; }
+    if (data.error) { setStatus(data.error, true); setLoading(false); return; }
     state.code = data.code;
     state.name = data.name;
     state.start = data.start;
@@ -104,8 +115,10 @@ async function requestChart() {
     }
     renderChart();
     setStatus(`${data.code} ${data.name}  ${data.count} 个交易日  (${data.start} ~ ${data.end})`);
+    setLoading(false);
   } catch (e) {
     setStatus("图表请求失败: " + e.message, true);
+    setLoading(false);
   }
 }
 

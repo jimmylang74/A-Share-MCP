@@ -38,6 +38,27 @@
   }
   #chart { width: 100%; height: 560px; }
   .hint { font-size: 12px; color: #999; margin-top: 8px; }
+
+  /* 加载对话框 */
+  #loading-overlay {
+    position: fixed; inset: 0; z-index: 9999;
+    display: none; align-items: center; justify-content: center;
+    background: rgba(0, 0, 0, .35);
+  }
+  #loading-overlay.show { display: flex; }
+  #loading-box {
+    background: #fff; border-radius: 10px; padding: 28px 40px;
+    box-shadow: 0 8px 30px rgba(0, 0, 0, .25);
+    text-align: center; min-width: 220px;
+  }
+  #loading-box .spinner {
+    width: 36px; height: 36px; margin: 0 auto 14px;
+    border: 4px solid #e3e6ea; border-top-color: #e03e3e;
+    border-radius: 50%; animation: spin .8s linear infinite;
+  }
+  #loading-box .loading-text { font-size: 14px; color: #444; }
+  #loading-box .loading-detail { font-size: 12px; color: #999; margin-top: 6px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
 </style>
 </head>
 <body>
@@ -63,6 +84,15 @@
     <div id="chart"></div>
   </div>
   <div class="hint">提示：K线红涨绿跌；下方为成交量。鼠标悬停可查看当日 OHLC 详情，支持缩放与平移。</div>
+
+  <!-- 加载数据对话框 -->
+  <div id="loading-overlay" aria-hidden="true">
+    <div id="loading-box" role="alert">
+      <div class="spinner"></div>
+      <div class="loading-text">正在加载K线数据…</div>
+      <div class="loading-detail" id="loading-detail"></div>
+    </div>
+  </div>
 
   <script src="/static/js/echarts.min.js"></script>
   <script src="/static/js/stock.js"></script>
