@@ -2,8 +2,8 @@
 
 前后端分离的 A 股（中国大陆）K 线展示系统：
 
-- 后端 Python/Flask，提供 REST API 与 SSE（Server-Sent Events）实时推送；
-- 前端原生 JS，展示个股 K 线图，鼠标悬停显示十字线（`ax.axvline()` 虚线 + 价格矩形阴影）；
+- 后端 Python/Flask，提供 REST API（返回原始 OHLC+成交量 JSON，不渲染图片）；
+- 前端 ECharts（本地 `echarts.min.js`）渲染 K 线图与成交量，支持缩放、平移与悬停查看 OHLC；
 - 行情数据来自 akshare，SQLite 本地缓存（缓存优先，缺失区间自动补齐）；
 - 内置 MCP 服务端：Streamable HTTP（Stateless）Transport、List/Tool 返回纯 JSON，供外部 MCP 客户端查询单日行情。
 
@@ -15,15 +15,16 @@ modules/
   logger.py                 # 日志（控制台 + 轮转文件 logs/app.log）
   db.py                     # SQLite 数据层（stocks / stock_daily 两张表）
   stock_data.py             # akshare 拉取、缓存策略、单日价查询 lookup_price
-  plot.py                   # matplotlib K 线渲染（含分时悬停线）
+  plot.py                   # matplotlib K 线渲染（保存图片用）
   app.py                    # Flask 应用：REST API + SSE Broadcaster
 mcp_server/
   stock_mcp.py              # MCP 服务端：query_stock_price 工具
 web/
   index.html                # 前端页面
-  static/js/stock.js        # 前端逻辑（SSE 订阅、悬停换算、图片保存）
+  static/js/stock.js        # 前端逻辑（ECharts K线/成交量渲染、请求数据）
+  static/js/echarts.min.js  # ECharts 库（本地加载，无需联网）
 db/                         # 运行时生成：stock.db + charts/*.png
-test/                       # pytest 测试（54 个）
+test/                       # pytest 测试
 ```
 
 ## 安装
@@ -34,7 +35,7 @@ Python 3.12+，依赖：
 pip install flask akshare matplotlib mcp pandas
 ```
 
-中文字体：系统需安装 CJK 字体（如 `fonts-wqy-zenhei`），否则 K 线图中文会显示为方框。
+中文字体：前端 K 线由浏览器 ECharts 渲染，不依赖系统字体。仅当使用 `/api/chart`、`/api/save-chart`（matplotlib）保存 PNG 时，系统需安装 CJK 字体（如 `fonts-wqy-zenhei`），否则图片中文会显示为方框。
 
 ## 运行
 
@@ -61,10 +62,10 @@ python3 A-shares.py
 
 ## 前端操作
 
-1. 股票下拉框：输入代码或名称（如 `000001` 或 `平安银行`）可搜索选择；
-2. 选择开始/结束日期，点击「查询」渲染 K 线图；
-3. 鼠标悬停：显示当日十字线与 OHLC 价格框（防抖 50ms，经 SSE 推送，无页面刷新）；
-4. 「保存图片」：将当前 K 线图保存为 `db/charts/{code}_{start}_{end}.png`。
+1. 股票输入框：输入代码或名称（如 `000001` 或 `平安银行`）可搜索选择，回车加载；
+2. 选择开始/结束日期，点击「加载」渲染 K 线图；
+3. 前端 ECharts 渲染：K 线红涨绿跌，下方成交量柱随涨跌着色；
+4. 鼠标悬停/移动查看当日 OHLC 与涨跌幅（tooltip），滚轮或底部滑块缩放、拖拽平移。
 
 数据缺失时后端自动通过 akshare 补齐并写入缓存，无需手动处理。
 
@@ -100,7 +101,7 @@ curl -N -X POST http://127.0.0.1:8005/mcp \
 python3 -m pytest test/ -v
 ```
 
-54 个测试覆盖：SQLite 数据层（含最近日期查询）、缓存策略（命中/补齐/去重）、`lookup_price` 边界（未来日期报错、按名称查询、非交易日返回最近交易日、上市前空结果）、MCP 工具 JSON 契约、Flask 端点（含 SSE 首帧与广播）。
+58 个测试覆盖：SQLite 数据层（含最近日期查询）、缓存策略（命中/补齐/去重）、`lookup_price` 边界（未来日期报错、按名称查询、非交易日返回最近交易日、上市前空结果）、MCP 工具 JSON 契约、Flask 端点（含 SSE 首帧与广播、`/api/kline` 原始数据）。
 
 ## 日志
 
@@ -111,9 +112,10 @@ python3 -m pytest test/ -v
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/` | 前端页面 |
-| GET | `/static/js/<filename>` | 前端脚本 |
+| GET | `/static/js/<filename>` | 前端脚本（含 ECharts 本地库） |
 | GET | `/api/stocks` | 全部股票代码/名称 |
-| POST | `/api/chart` | 渲染 K 线并 SSE 广播（body: code/start/end/hover） |
+| GET | `/api/kline` | 前端渲染用：返回原始 OHLC+成交量 JSON（query: code/start/end） |
+| POST | `/api/chart` | 渲染 K 线 PNG 并 SSE 广播（body: code/start/end/hover） |
 | GET | `/api/chart` | 同 POST，参数走 query string |
 | POST | `/api/save-chart` | 保存 K 线图 PNG（body: code/start/end） |
 | GET | `/api/stream` | SSE 流（订阅 chart 事件，15s 心跳） |

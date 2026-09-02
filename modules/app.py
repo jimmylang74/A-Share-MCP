@@ -1,9 +1,9 @@
 """Flask Web 应用：REST API + SSE 实时推送。
 
 通信模型：
-- 前端通过 EventSource 订阅 GET /api/stream (SSE)；
-- 鼠标移动/加载请求通过 POST /api/chart 发给后端，后端渲染 K 线图（含
-  ax.axvline 悬停线 + 价格矩形阴影）后，通过 SSE 广播 chart 事件推送给前端。
+- 前端通过 GET /api/kline 获取原始 OHLC+成交量 JSON，由 ECharts 在前端渲染 K 线；
+- 保留 GET/POST /api/chart 与 GET /api/stream (SSE)：旧式后端 matplotlib 渲染
+  PNG 图片（含 ax.axvline 悬停线）并通过 SSE 广播 chart 事件，供其他客户端使用。
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from flask.json.provider import DefaultJSONProvider
 from modules.db import Database
 from modules.logger import get_logger
 from modules.plot import render_kline, save_kline_png
-from modules.stock_data import fetch_daily, get_stock_list, norm_date
+from modules.stock_data import as_float, fetch_daily, get_stock_list, norm_date
 
 log = get_logger("app")
 
@@ -83,6 +83,45 @@ def create_app(db: Database) -> Flask:
     @app.get("/api/stocks")
     def api_stocks():
         return jsonify({"stocks": get_stock_list(db)})
+
+    def _kline_payload(code: str, start: str, end: str) -> dict[str, object]:
+        rows = fetch_daily(db, code, start, end)
+        stock = db.find_stock(code)
+        name = stock["name"] if stock else code
+        if not rows:
+            raise ValueError(f"股票 {code} 在 {start}~{end} 无任何数据")
+        return {
+            "code": code,
+            "name": name,
+            "start": start,
+            "end": end,
+            "count": len(rows),
+            "kline": [
+                {
+                    "date": str(r["date"]),
+                    "open": as_float(r.get("open")),
+                    "high": as_float(r.get("high")),
+                    "low": as_float(r.get("low")),
+                    "close": as_float(r.get("close")),
+                    "volume": as_float(r.get("volume")),
+                }
+                for r in rows
+            ],
+        }
+
+    @app.get("/api/kline")
+    def api_kline():
+        try:
+            code = (request.args.get("code") or "").strip()
+            if not code:
+                raise ValueError("缺少股票代码 (code)")
+            start = norm_date(request.args.get("start") or "")
+            end = norm_date(request.args.get("end") or "")
+            if end < start:
+                raise ValueError(f"结束日期 {end} 早于开始日期 {start}")
+            return jsonify(_kline_payload(code, start, end))
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
 
     def _parse_chart_request(args) -> tuple[str, str, str, int | None]:
         code = (args.get("code") or "").strip()

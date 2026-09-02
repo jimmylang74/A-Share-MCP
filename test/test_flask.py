@@ -99,6 +99,47 @@ class TestChart:
         assert resp.get_json()["count"] == 4
 
 
+class TestKline:
+    @pytest.fixture(autouse=True)
+    def seed(self, db):
+        db.upsert_stocks([("000001", "平安银行")])
+        db.upsert_daily(
+            "000001",
+            [
+                {"date": "2024-01-02", "open": 9.0, "high": 10.0, "low": 8.5, "close": 9.5, "volume": 100},
+                {"date": "2024-01-03", "open": 9.5, "high": 10.5, "low": 9.0, "close": 10.0, "volume": 200},
+                {"date": "2024-01-04", "open": 10.0, "high": 11.0, "low": 9.5, "close": 10.5, "volume": 250},
+            ],
+        )
+
+    def test_kline_returns_raw_data(self, client):
+        resp = client.get("/api/kline?code=000001&start=2024-01-01&end=2024-01-04")
+        assert resp.status_code == 200
+        body = resp.get_json()
+        assert body["code"] == "000001"
+        assert body["name"] == "平安银行"
+        assert body["count"] == 3
+        assert "image" not in body
+        assert body["kline"][0] == {
+            "date": "2024-01-02", "open": 9.0, "high": 10.0, "low": 8.5,
+            "close": 9.5, "volume": 100.0,
+        }
+
+    def test_kline_missing_code(self, client):
+        resp = client.get("/api/kline?start=2024-01-01&end=2024-01-05")
+        assert resp.status_code == 400
+        assert "缺少股票代码" in resp.get_json()["error"]
+
+    def test_kline_no_data(self, client):
+        resp = client.get("/api/kline?code=000001&start=2025-01-01&end=2025-01-31")
+        assert resp.status_code == 400
+        assert "无任何数据" in resp.get_json()["error"]
+
+    def test_kline_reversed_range(self, client):
+        resp = client.get("/api/kline?code=000001&start=2024-01-05&end=2024-01-01")
+        assert resp.status_code == 400
+
+
 class TestSaveChart:
     @pytest.fixture(autouse=True)
     def seed(self, db):

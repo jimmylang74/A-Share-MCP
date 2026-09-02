@@ -1,23 +1,24 @@
-/* A股K线前端: 日期/股票输入 + SSE 实时接收图表 + 鼠标移动悬停定位 */
+/* A股K线前端: 日期/股票输入 + ECharts 前端渲染 K线图 + 成交量 */
 "use strict";
 
 const $ = (id) => document.getElementById(id);
 
 const DEFAULT_CODE = "000001";
 const DEFAULT_NAME = "平安银行";
-const HOVER_DEBOUNCE_MS = 50;
+
+const RED = "#e03e3e";   // 中国习惯: 涨=红
+const GREEN = "#1aab6d";  // 跌=绿
 
 const state = {
   code: DEFAULT_CODE,
+  name: DEFAULT_NAME,
   start: "",
   end: "",
   dates: [],
-  plotX0: 0,          // 绘图区在图片中的左边界比例
-  plotX1: 1,          // 绘图区在图片中的右边界比例
-  count: 0,
-  hoverTimer: null,
-  lastHoverIndex: null,
+  kline: [],
 };
+
+let chart = null;
 
 function isoDate(d) {
   const m = String(d.getMonth() + 1).padStart(2, "0");
@@ -65,96 +66,145 @@ function currentRange() {
   return { start, end };
 }
 
-function applyChartPayload(p) {
-  if (!p || p.error) { setStatus((p && p.error) || "加载失败", true); return; }
-  state.code = p.code;
-  state.start = p.start;
-  state.end = p.end;
-  state.dates = p.dates || [];
-  state.count = p.count || 0;
-  state.plotX0 = (p.plot_x_frac && p.plot_x_frac[0]) || 0;
-  state.plotX1 = (p.plot_x_frac && p.plot_x_frac[1]) || 1;
-  $("chart-img").src = "data:image/png;base64," + p.image;
-  setStatus(`${p.code} ${p.name}  ${p.count} 个交易日  (${p.start} ~ ${p.end})`);
-}
-
-/* 请求图表: hover 为 null 表示不画悬停线 (通过 SSE 广播接收) */
-async function requestChart(hover) {
+/* 请求 K 线数据并渲染 */
+async function requestChart() {
   const { start, end } = currentRange();
+  const code = currentCode();
+  setStatus("加载中…");
   try {
-    const res = await fetch("/api/chart", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        code: currentCode(),
-        start,
-        end,
-        hover: hover === null || hover === undefined ? null : hover,
-      }),
-    });
+    const res = await fetch(
+      `/api/kline?code=${encodeURIComponent(code)}&start=${start}&end=${end}`
+    );
     const data = await res.json();
-    applyChartPayload(data);
+    if (data.error) { setStatus(data.error, true); return; }
+    state.code = data.code;
+    state.name = data.name;
+    state.start = data.start;
+    state.end = data.end;
+    state.dates = data.kline.map((r) => r.date);
+    state.kline = data.kline;
+    renderChart();
+    setStatus(`${data.code} ${data.name}  ${data.count} 个交易日  (${data.start} ~ ${data.end})`);
   } catch (e) {
     setStatus("图表请求失败: " + e.message, true);
   }
 }
 
-/* 鼠标像素 -> K线索引 (依据服务端返回的绘图区比例精确定位) */
-function pixelToIndex(clientX) {
-  const img = $("chart-img");
-  const rect = img.getBoundingClientRect();
-  if (!state.count || rect.width === 0) return null;
-  const frac = (clientX - rect.left) / rect.width;
-  const plotSpan = state.plotX1 - state.plotX0;
-  if (frac < state.plotX0 || frac > state.plotX1 || plotSpan <= 0) return null;
-  const idx = Math.round(((frac - state.plotX0) / plotSpan) * (state.count - 1));
-  return Math.max(0, Math.min(state.count - 1, idx));
-}
-
-function onMouseMove(e) {
-  if (!state.count) return;
-  const idx = pixelToIndex(e.clientX);
-  if (idx === null) return;
-  if (idx === state.lastHoverIndex) return;
-  clearTimeout(state.hoverTimer);
-  state.hoverTimer = setTimeout(() => {
-    state.lastHoverIndex = idx;
-    requestChart(idx).catch(() => {});
-  }, HOVER_DEBOUNCE_MS);
-}
-
-function setupSSE() {
-  const es = new EventSource("/api/stream");
-  es.addEventListener("chart", (ev) => {
-    try {
-      applyChartPayload(JSON.parse(ev.data));
-    } catch (err) {
-      console.error("SSE chart 解析失败:", err);
-    }
-  });
-  es.onopen = () => setStatus("SSE 已连接");
-  es.onerror = () => setStatus("SSE 断开，重连中…", true);
-}
-
-async function saveImage() {
-  setStatus("保存中…");
-  try {
-    const res = await fetch("/api/save-chart", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        code: currentCode(),
-        start: currentRange().start,
-        end: currentRange().end,
-        hover: state.lastHoverIndex,
-      }),
-    });
-    const data = await res.json();
-    if (data.error) { setStatus("保存失败: " + data.error, true); return; }
-    setStatus("图片已保存: " + data.path);
-  } catch (e) {
-    setStatus("保存失败: " + e.message, true);
+/* 用 ECharts 渲染 K 线 + 成交量 */
+function renderChart() {
+  if (state.kline.length === 0) return;
+  if (!chart) {
+    chart = echarts.init($("chart"));
+    window.addEventListener("resize", () => chart && chart.resize());
   }
+
+  // 成交量柱子颜色随涨跌
+  const volumeData = state.kline.map((r) => {
+    return {
+      value: r.volume,
+      itemStyle: { color: r.close >= r.open ? RED : GREEN },
+    };
+  });
+
+  const option = {
+    animation: false,
+    legend: { data: ["日K", "成交量"], top: 4 },
+    axisPointer: { link: [{ xAxisIndex: "all" }] },
+    tooltip: {
+      trigger: "axis",
+      axisPointer: { type: "cross" },
+      formatter: (params) => {
+        const p = params[0];
+        const r = state.kline[p.dataIndex];
+        if (!r) return "";
+        const color = r.close >= r.open ? RED : GREEN;
+        const chg = r.open !== 0 ? (((r.close - r.open) / r.open) * 100).toFixed(2) : "0.00";
+        const vol = r.volume >= 1e8 ? (r.volume / 1e8).toFixed(2) + "亿" : Math.round(r.volume / 1e4) + "万";
+        return (
+          `<div style="font-weight:bold">${r.date}</div>` +
+          `开盘: ${r.open.toFixed(2)}<br>` +
+          `最高: <span style="color:${color}">${r.high.toFixed(2)}</span><br>` +
+          `最低: ${r.low.toFixed(2)}<br>` +
+          `收盘: <span style="color:${color}">${r.close.toFixed(2)}</span> (${chg}%)<br>` +
+          `成交量: ${vol}`
+        );
+      },
+    },
+    grid: [
+      { left: 60, right: 20, top: 40, height: "55%" },
+      { left: 60, right: 20, top: "75%", height: "16%" },
+    ],
+    xAxis: [
+      {
+        type: "category",
+        data: state.dates,
+        boundaryGap: true,
+        axisLine: { onZero: false },
+        splitLine: { show: false },
+        min: "dataMin",
+        max: "dataMax",
+      },
+      {
+        type: "category",
+        gridIndex: 1,
+        data: state.dates,
+        boundaryGap: true,
+        axisLine: { onZero: false },
+        axisLabel: { show: false },
+        min: "dataMin",
+        max: "dataMax",
+      },
+    ],
+    yAxis: [
+      {
+        scale: true,
+        splitArea: { show: true },
+        splitLine: { lineStyle: { color: "#f0f0f0" } },
+      },
+      {
+        scale: true,
+        gridIndex: 1,
+        splitNumber: 2,
+        axisLabel: {
+          formatter: (v) => (v >= 1e8 ? (v / 1e8).toFixed(1) + "亿" : Math.round(v / 1e4) + "万"),
+        },
+        splitLine: { show: false },
+      },
+    ],
+    dataZoom: [
+      { type: "inside", xAxisIndex: [0, 1], start: 50, end: 100 },
+      {
+        show: true,
+        xAxisIndex: [0, 1],
+        type: "slider",
+        top: "93%",
+        start: 50,
+        end: 100,
+      },
+    ],
+    series: [
+      {
+        name: "日K",
+        type: "candlestick",
+        data: state.kline.map((r) => [r.open, r.close, r.low, r.high]),
+        itemStyle: {
+          color: RED,          // 阳线填充(涨=红)
+          color0: GREEN,       // 阴线填充(跌=绿)
+          borderColor: RED,
+          borderColor0: GREEN,
+        },
+      },
+      {
+        name: "成交量",
+        type: "bar",
+        xAxisIndex: 1,
+        yAxisIndex: 1,
+        data: volumeData,
+      },
+    ],
+  };
+
+  chart.setOption(option, true);
 }
 
 function initDates() {
@@ -166,21 +216,9 @@ function initDates() {
 window.addEventListener("DOMContentLoaded", () => {
   initDates();
   loadStocks();
-  setupSSE();
-  $("load-btn").addEventListener("click", () => {
-    state.lastHoverIndex = null;
-    requestChart(null);
-  });
-  $("save-btn").addEventListener("click", saveImage);
-  const wrap = $("chart-wrap");
-  wrap.addEventListener("mousemove", onMouseMove);
-  wrap.addEventListener("mouseleave", () => {
-    state.lastHoverIndex = null;
-  });
+  $("load-btn").addEventListener("click", requestChart);
   $("stock-input").addEventListener("keydown", (e) => {
-    if (e.key === "Enter") { state.lastHoverIndex = null; requestChart(null); }
+    if (e.key === "Enter") requestChart();
   });
-
-  /* RequestAnimationFrame 让图表先显示占位, 再发起首次加载 */
-  requestAnimationFrame(() => requestChart(null));
+  requestChart();
 });
