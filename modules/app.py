@@ -82,7 +82,12 @@ def create_app(db: Database) -> Flask:
 
     @app.get("/api/stocks")
     def api_stocks():
-        return jsonify({"stocks": get_stock_list(db)})
+        dates = db.get_stock_listing_dates()
+        stocks = [
+            {"code": s["code"], "name": s["name"], "listing_date": dates.get(s["code"])}
+            for s in get_stock_list(db)
+        ]
+        return jsonify({"stocks": stocks})
 
     def _kline_payload(code: str, start: str, end: str) -> dict[str, object]:
         rows = fetch_daily(db, code, start, end)

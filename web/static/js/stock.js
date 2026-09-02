@@ -16,6 +16,8 @@ const state = {
   end: "",
   dates: [],
   kline: [],
+  stockDates: {},   // code -> 上市日(数据最早日期)
+  stockNames: {},
 };
 
 let chart = null;
@@ -38,25 +40,38 @@ async function loadStocks() {
     const data = await res.json();
     const dl = $("stock-list");
     dl.innerHTML = "";
+    const dates = {};
+    const names = {};
     for (const s of data.stocks || []) {
       const opt = document.createElement("option");
       opt.value = `${s.code} ${s.name}`;
       dl.appendChild(opt);
+      if (s.listing_date) dates[s.code] = s.listing_date;
+      names[s.code] = s.name;
     }
+    state.stockDates = dates;
+    state.stockNames = names;
+    applyListingDate(currentCode());
   } catch (e) {
     console.warn("股票列表加载失败:", e);
   }
 }
 
-/* 解析用户输入: "代码 名称" 或 "000001" 或 "平安银行" -> 6位代码 */
-function resolveCode(raw) {
+function lookupCode(raw) {
   const text = String(raw || "").trim();
   const m = text.match(/\b(\d{6})\b/);
-  return m ? m[1] : text;
+  if (m) return m[1];
+  const hit = Object.keys(state.stockNames).find((c) => state.stockNames[c] === text);
+  return hit || text;
 }
 
 function currentCode() {
-  return resolveCode($("stock-input").value) || state.code;
+  return lookupCode($("stock-input").value) || state.code;
+}
+
+function applyListingDate(code) {
+  const ld = state.stockDates[code];
+  if (ld) $("start-date").value = ld;
 }
 
 function currentRange() {
@@ -83,6 +98,10 @@ async function requestChart() {
     state.end = data.end;
     state.dates = data.kline.map((r) => r.date);
     state.kline = data.kline;
+    // 首次加载该股且后端未提供上市日时, 用返回数据最早日期回填
+    if (data.kline.length && !state.stockDates[data.code]) {
+      state.stockDates[data.code] = data.kline[0].date;
+    }
     renderChart();
     setStatus(`${data.code} ${data.name}  ${data.count} 个交易日  (${data.start} ~ ${data.end})`);
   } catch (e) {
@@ -217,8 +236,9 @@ window.addEventListener("DOMContentLoaded", () => {
   initDates();
   loadStocks();
   $("load-btn").addEventListener("click", requestChart);
+  $("stock-input").addEventListener("change", () => applyListingDate(currentCode()));
   $("stock-input").addEventListener("keydown", (e) => {
-    if (e.key === "Enter") requestChart();
+    if (e.key === "Enter") { applyListingDate(currentCode()); requestChart(); }
   });
   requestChart();
 });

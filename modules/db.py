@@ -86,6 +86,14 @@ class Database:
         with self._connect() as conn:
             return conn.execute("SELECT COUNT(*) FROM stocks").fetchone()[0]
 
+    def get_stock_listing_dates(self) -> dict[str, str]:
+        """返回每只股票在库中的数据最早日期（近似上市日）{code: date}。"""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT code, MIN(date) AS mn FROM stock_daily GROUP BY code"
+            ).fetchall()
+        return {r["code"]: r["mn"] for r in rows}
+
     def find_stock(self, code_or_name: str) -> dict[str, str] | None:
         """按代码精确或名称精确查询股票，返回 {"code","name"} 或 None。"""
         key = code_or_name.strip()

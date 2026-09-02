@@ -27,7 +27,22 @@ def test_api_stocks(client, db):
     assert resp.status_code == 200
     body = resp.get_json()
     assert len(body["stocks"]) == 2
-    assert body["stocks"][0] == {"code": "000001", "name": "平安银行"}
+    assert body["stocks"][0] == {"code": "000001", "name": "平安银行", "listing_date": None}
+
+
+def test_api_stocks_includes_listing_date(client, db):
+    db.upsert_stocks([("000001", "平安银行")])
+    db.upsert_daily(
+        "000001",
+        [
+            {"date": "2024-01-02", "open": 9.0, "high": 10.0, "low": 8.5, "close": 9.5, "volume": 100},
+            {"date": "2024-01-03", "open": 9.5, "high": 10.5, "low": 9.0, "close": 10.0, "volume": 200},
+        ],
+    )
+    resp = client.get("/api/stocks")
+    assert resp.status_code == 200
+    stocks = {s["code"]: s for s in resp.get_json()["stocks"]}
+    assert stocks["000001"]["listing_date"] == "2024-01-02"
 
 
 class TestChart:
