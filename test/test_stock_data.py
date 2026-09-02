@@ -3,6 +3,7 @@
 import pytest
 
 from modules.stock_data import (
+    ensure_daily_history,
     fetch_daily,
     get_stock_list,
     lookup_price,
@@ -59,7 +60,7 @@ class TestFetchDailyCacheStrategy:
             [{"date": "2024-01-02", "open": 9, "high": 10, "low": 8.5, "close": 9.5, "volume": 1}],
         )
         rows = fetch_daily(db, "000001", "2024-01-01", "2024-01-31")
-        assert fake_ak.hist_calls == [{"symbol": "000001", "start_date": "20240101", "end_date": "20240131"}]
+        assert fake_ak.hist_calls == [{"symbol": "sz000001", "start_date": "20240101", "end_date": "20240131"}]
         dates = [str(r["date"]) for r in rows]
         assert "2024-01-02" in dates and "2024-01-05" in dates
         assert dates == sorted(dates)
@@ -126,9 +127,18 @@ class TestLookupPrice:
         assert price["stock_code"] == "600519"
         assert price["close"] == 1705
 
-    def test_non_trading_day_returns_empty(self, db, fake_ak):
+    def test_non_trading_day_returns_previous_close(self, db, fake_ak):
         db.upsert_stocks([("000001", "平安银行")])
-        price = lookup_price(db, "000001", "2024-06-01")  # 无数据日期
+        price = lookup_price(db, "000001", "2024-06-01")  # 周六, 无交易
+        assert len(fake_ak.hist_calls) == 1  # 缺数据 -> akshare 补足
+        # 该日无交易 -> 返回最近一个交易日的价格, date 为实际日期
+        assert price["date"] == "2024-01-05"
+        assert price["close"] == 11.0
+
+    def test_before_listing_returns_empty(self, db, fake_ak):
+        db.upsert_stocks([("000001", "平安银行")])
+        # 模拟: 补足后查询日及其之前均无数据（mock 无该区间数据）
+        price = lookup_price(db, "000001", "1999-01-01")
         assert price == {}
 
 
@@ -144,3 +154,36 @@ class TestAkshareRetry:
         with pytest.raises(ConnectionError, match="akshare 行情数据源不可用"):
             fetch_daily(db, "000001", "2024-01-01", "2024-01-31")
         assert len(fake_ak.hist_calls) == 3  # 3 次尝试后放弃
+
+
+class TestEnsureDailyHistory:
+    """ensure_daily_history: 库空拉全量、有数据只补缺失、已最新不请求。"""
+
+    def test_no_data_fetches_from_min_start(self, db, fake_ak):
+        rows = ensure_daily_history(db, "000001", "2024-01-31")
+        assert fake_ak.hist_calls == [
+            {"symbol": "sz000001", "start_date": "19900101", "end_date": "20240131"}
+        ]
+        assert len(rows) == 4  # mock 中 2024-01-02~05 全量返回
+
+    def test_partial_data_fetches_only_missing(self, db, fake_ak):
+        db.upsert_daily(
+            "000001",
+            [{"date": "2024-01-02", "open": 9, "high": 10, "low": 8.5, "close": 9.5, "volume": 1}],
+        )
+        rows = ensure_daily_history(db, "000001", "2024-01-31")
+        # 只从库中最后一天(01-02)的下一天开始请求
+        assert fake_ak.hist_calls == [
+            {"symbol": "sz000001", "start_date": "20240103", "end_date": "20240131"}
+        ]
+        assert len(rows) == 4  # 库中 1 条 + 补齐 3 条, 去重合并
+
+    def test_up_to_date_no_request(self, db, fake_ak):
+        for d in ("2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05"):
+            db.upsert_daily(
+                "000001",
+                [{"date": d, "open": 9, "high": 10, "low": 8.5, "close": 9.5, "volume": 1}],
+            )
+        rows = ensure_daily_history(db, "000001", "2024-01-05")
+        assert fake_ak.hist_calls == []  # 已覆盖到 end, 不做网络请求
+        assert len(rows) == 4

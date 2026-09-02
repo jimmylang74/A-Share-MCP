@@ -23,19 +23,35 @@ log = get_logger("stock_data")
 # 数据源（东财）为外部 HTTP 接口, 瞬态断线/限流常见, 网络层失败重试次数
 _AKSHARE_RETRIES = 3
 
+# 每次 akshare 请求成功后的间隔（秒）, 限制行情接口调用频率, 避免被封 IP/限流
+_AKSHARE_REQUEST_INTERVAL = 10.0
+
 _COLUMN_MAP = {
-    "日期": "date",
-    "股票代码": "code",
-    "开盘": "open",
-    "收盘": "close",
-    "最高": "high",
-    "最低": "low",
-    "成交量": "volume",
-    "成交额": "amount",
+    "date": "date",
+    "open": "open",
+    "close": "close",
+    "high": "high",
+    "low": "low",
+    "volume": "volume",
+    "amount": "amount",
 }
 
 
+def to_sina_symbol(code: str) -> str:
+    """把 6 位 A 股代码转为新浪行情 symbol（sh/sz 前缀），如 000001 -> sz000001。
+
+    规则: 6 开头(沪市/科创板)用 sh, 其余(深市/创业板)用 sz。
+    """
+    code = str(code).zfill(6)
+    prefix = "sh" if code.startswith("6") else "sz"
+    return f"{prefix}{code}"
+
+
 # ---------- 日期工具 ----------
+
+# 请求起点下限: 早于上市日的请求会被数据源忽略并返回上市日起的数据, 故用此值覆盖一切 A 股
+_MIN_HISTORY_START = "1990-01-01"
+
 
 def as_float(value: object) -> float:
     """SQLite 取出的值转 float；None/空值返回 0.0。"""
@@ -97,7 +113,7 @@ def _normalize_hist_frame(df) -> list[dict[str, float | str]]:
 
 
 def fetch_daily_from_akshare(db: Database, code: str, start: str, end: str) -> list[dict[str, float | str]]:
-    """通过 akshare 下载 [start, end] 日线数据并写入数据库，返回原始下载结果。
+    """通过 akshare(新浪源) 下载 [start, end] 日线数据并写入数据库，返回原始下载结果。
 
     网络层失败（ConnectionError/Timeout）重试 _AKSHARE_RETRIES 次；确定性错误
     （参数/解析）不重试，直接上抛。
@@ -107,9 +123,8 @@ def fetch_daily_from_akshare(db: Database, code: str, start: str, end: str) -> l
     last_err: requests.exceptions.RequestException | None = None
     for attempt in range(1, _AKSHARE_RETRIES + 1):
         try:
-            df = ak.stock_zh_a_hist(
-                symbol=code,
-                period="daily",
+            df = ak.stock_zh_a_daily(
+                symbol=to_sina_symbol(code),
                 start_date=akshare_date(start),
                 end_date=akshare_date(end),
                 adjust="",
@@ -127,6 +142,7 @@ def fetch_daily_from_akshare(db: Database, code: str, start: str, end: str) -> l
         assert last_err is not None
         raise ConnectionError(f"akshare 行情数据源不可用（可能被限流）: {last_err}") from last_err
 
+    time.sleep(_AKSHARE_REQUEST_INTERVAL)
     rows = _normalize_hist_frame(df)
     if not rows:
         log.warning("akshare 未返回 %s 在 %s~%s 的数据（可能停牌或区间非交易日）", code, start, end)
@@ -159,6 +175,31 @@ def fetch_daily(
     return merged
 
 
+def ensure_daily_history(db: Database, code: str, end: str | None = None) -> list[dict[str, object]]:
+    """确保某股票从上市日起到 end(默认今天) 的日线数据完整入库, 缺失区间增量补齐。
+
+    - 库中无该股数据: 从 _MIN_HISTORY_START 请求, 数据源返回上市日起的全部历史;
+    - 库中有数据但未到 end: 只请求「库中最后一天之后 ~ end」的缺失区间;
+    - 已覆盖到 end: 不做网络请求, 直接返回库中数据。
+    """
+    end = norm_date(end or today())
+    lo, hi = db.get_daily_coverage(code)
+    if hi is not None and hi >= end:
+        log.info("股票 %s 日线已是最新(至 %s), 跳过请求", code, hi)
+        return [{k: v for k, v in r.items()} for r in db.get_daily(code, _MIN_HISTORY_START, end)]
+
+    if lo is None:
+        fetch_start = _MIN_HISTORY_START
+    else:
+        assert hi is not None  # lo 非 None 时 hi 同源于同一查询, 必非 None
+        fetch_start = (dt.date.fromisoformat(hi) + dt.timedelta(days=1)).isoformat()
+    log.info("股票 %s 增量请求 %s ~ %s ...", code, fetch_start, end)
+    fetched = fetch_daily_from_akshare(db, code, fetch_start, end)
+    rows = _merge_dedup([*fetched, *db.get_daily(code, _MIN_HISTORY_START, end)])
+    log.info("股票 %s 日线已补齐至 %s (%d 条)", code, end, len(rows))
+    return rows
+
+
 def _merge_dedup(rows: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
     """按 date 去重合并并升序排序。"""
     seen: dict[str, dict[str, object]] = {}
@@ -184,7 +225,9 @@ def lookup_price(db: Database, code_or_name: str, date: str) -> dict[str, object
     """查询某只股票（代码或名称）在特定日期的 OHLC。
 
     - 数据库无该日数据时，先通过 akshare 补足再查询；
-    - 该日无交易（停牌/周末/节假日）返回空 dict。
+    - 该日无交易（停牌/周末/节假日）时，返回该日期之前最近的交易日数据
+      （date 字段为实际返回的日期）；
+    - 该日之前也无任何数据（尚未上市）时，返回空 dict。
     """
     date = norm_date(date)
     if date > today():
@@ -206,8 +249,11 @@ def lookup_price(db: Database, code_or_name: str, date: str) -> dict[str, object
 
     row = db.get_daily_on(code, date)
     if row is None:
-        log.info("%s 在 %s 无交易数据", code, date)
-        return {}
+        row = db.get_daily_before(code, date)
+        if row is None:
+            log.info("%s 在 %s 及之前均无交易数据（可能尚未上市）", code, date)
+            return {}
+        log.info("%s 在 %s 无交易数据，返回最近日期 %s", code, date, row["date"])
     row["stock_code"] = code
     row["stock_name"] = stock["name"]
     return row

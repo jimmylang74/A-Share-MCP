@@ -175,5 +175,24 @@ class Database:
             "volume": row["volume"],
         }
 
+    def get_daily_before(self, code: str, date: str) -> dict[str, object] | None:
+        """查询某股票在 date 之前（不含 date）最近一条数据，无则返回 None。"""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT date, open, high, low, close, volume FROM stock_daily "
+                "WHERE code = ? AND date < ? ORDER BY date DESC LIMIT 1",
+                (code, date),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "date": row["date"],
+            "open": row["open"],
+            "high": row["high"],
+            "low": row["low"],
+            "close": row["close"],
+            "volume": row["volume"],
+        }
+
     def close(self) -> None:
         log.info("数据库连接已关闭: %s", self.db_path)

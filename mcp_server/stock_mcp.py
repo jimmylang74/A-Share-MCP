@@ -6,6 +6,7 @@
 - 工具 query_stock_price(stock, date):
   * 返回 JSON: 日期 / 最高价 / 最低价 / 开盘价 / 收盘价 等;
   * 数据库缺该日数据时先通过 akshare 补足;
+  * 该日无交易(周末/节假日/停牌)时返回最近一个交易日的价格, date 字段为实际日期;
   * 查询日期超过当天 -> 返回错误信息。
 
 运行: python -m mcp_server.stock_mcp            # 默认 8005
@@ -33,7 +34,8 @@ def query_stock_price(db: Database, stock: str, date: str) -> str:
 
     - 日期超过当天 -> 返回 {"error": ...};
     - 数据库无该日数据 -> 先通过 akshare 补足再查询;
-    - 该日无交易(周末/节假日/停牌) -> 返回 {"error": ...}。
+    - 该日无交易(周末/节假日/停牌) -> 返回最近一个交易日的价格,
+      date 字段为实际返回的日期; 该日之前也无数据(尚未上市) -> 返回 {"error": ...}。
     """
     try:
         if norm_date(date) > today():
@@ -68,7 +70,7 @@ def create_mcp_server(db: Database, port: int = DEFAULT_PORT) -> FastMCP:
     """创建 FastMCP 实例（Streamable HTTP, Stateless, 纯 JSON）。"""
     mcp = FastMCP(
         "A股股票价格查询",
-        host="127.0.0.1",
+        host="0.0.0.0",
         port=port,
         stateless_http=True,
         json_response=True,
@@ -100,7 +102,7 @@ def main() -> None:
 
     db = Database(args.db) if args.db else Database()
     mcp = create_mcp_server(db, port=args.port)
-    log.info("MCP 服务启动: Streamable HTTP (Stateless, 纯JSON) http://127.0.0.1:%d/mcp", args.port)
+    log.info("MCP 服务启动: Streamable HTTP (Stateless, 纯JSON) http://0.0.0.0:%d/mcp", args.port)
     mcp.run(transport="streamable-http")
 
 

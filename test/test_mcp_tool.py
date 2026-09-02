@@ -72,6 +72,12 @@ class TestQueryStockPrice:
         data = json.loads(query_stock_price(db, "12", "2024-01-03"))
         assert "error" in data
 
+    def test_non_trading_day_returns_previous_date(self, db, fake_ak):
+        db.upsert_stocks([("000001", "平安银行")])
+        data = json.loads(query_stock_price(db, "000001", "2024-06-01"))  # 周六
+        assert data["date"] == "2024-01-05"  # 返回最近交易日, 并带实际日期
+        assert data["close"] == 11.0
+
 
 class TestToolRegistration:
     """走真实 SDK 调用路径 (FastMCP.call_tool), 防闭包遮蔽类回归。"""

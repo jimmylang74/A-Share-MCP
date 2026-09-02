@@ -12,19 +12,18 @@ from modules.db import Database
 
 def make_daily_row(code: str, date: str, price: float = 10.0) -> dict[str, object]:
     return {
-        "日期": date.replace("-", ""),
-        "股票代码": code,
-        "开盘": price,
-        "收盘": price + 0.5,
-        "最高": price + 1.0,
-        "最低": price - 0.5,
-        "成交量": 10000,
+        "date": date.replace("-", ""),
+        "open": price,
+        "close": price + 0.5,
+        "high": price + 1.0,
+        "low": price - 0.5,
+        "volume": 10000,
     }
 
 
 def make_hist_frame(rows: list[dict[str, object]]) -> pd.DataFrame:
-    """构造与 ak.stock_zh_a_hist 相同列结构的 DataFrame。"""
-    cols = ["日期", "股票代码", "开盘", "收盘", "最高", "最低", "成交量"]
+    """构造与 ak.stock_zh_a_daily 相同列结构的 DataFrame（新浪字段）。"""
+    cols = ["date", "open", "close", "high", "low", "volume"]
     return pd.DataFrame([{c: r.get(c) for c in cols} for r in rows])
 
 
@@ -39,17 +38,16 @@ class MockAkshare:
         # 前 N 次 stock_zh_a_hist 调用抛网络异常, 用于测试重试逻辑
         self.hist_fail_times = 0
 
-    def stock_zh_a_hist(
-        self, symbol: str, period: str = "daily",
-        start_date: str = "", end_date: str = "", adjust: str = "", timeout=None,
+    def stock_zh_a_daily(
+        self, symbol: str, start_date: str = "", end_date: str = "", adjust: str = "",
     ) -> pd.DataFrame:
         self.hist_calls.append({"symbol": symbol, "start_date": start_date, "end_date": end_date})
         if self.hist_fail_times > 0:
             self.hist_fail_times -= 1
             raise requests.exceptions.ConnectionError("mock: 数据源连接被拒绝")
         rows = [
-            r for r in self.stock_hist.get(symbol, [])
-            if start_date <= str(r["日期"]) <= end_date
+            r for r in self.stock_hist.get(symbol[2:], [])  # 去掉 sh/sz 前缀
+            if start_date <= str(r["date"]) <= end_date
         ]
         return make_hist_frame(rows)
 
@@ -75,6 +73,8 @@ def fake_ak(monkeypatch):
         make_daily_row("000001", "2024-01-04", 10.0),
         make_daily_row("000001", "2024-01-05", 10.5),
     ]
-    monkeypatch.setattr(stock_data.ak, "stock_zh_a_hist", fake.stock_zh_a_hist)
+    monkeypatch.setattr(stock_data.ak, "stock_zh_a_daily", fake.stock_zh_a_daily)
     monkeypatch.setattr(stock_data.ak, "stock_info_a_code_name", fake.stock_info_a_code_name)
+    # 测试不等待真实请求间隔
+    monkeypatch.setattr(stock_data, "_AKSHARE_REQUEST_INTERVAL", 0)
     return fake

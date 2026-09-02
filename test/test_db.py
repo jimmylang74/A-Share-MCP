@@ -79,6 +79,19 @@ def test_get_daily_on(d: Database):
     assert d.get_daily_on("000001", "2024-06-01") is None
 
 
+def test_get_daily_before(d: Database):
+    d.upsert_daily("000001", [
+        {"date": "2024-01-02", "open": 9.0, "high": 10.0, "low": 8.9, "close": 9.7, "volume": 3},
+        {"date": "2024-01-05", "open": 9.0, "high": 10.0, "low": 8.9, "close": 9.8, "volume": 3},
+    ])
+    row = d.get_daily_before("000001", "2024-01-05")
+    assert row is not None and row["date"] == "2024-01-02"  # 不含该日
+    row = d.get_daily_before("000001", "2024-01-06")
+    assert row is not None and row["date"] == "2024-01-05"  # 最近一条
+    assert d.get_daily_before("000001", "2024-01-02") is None  # 之前无数据
+    assert d.get_daily_before("000001", "2024-01-01") is None
+
+
 def test_norm_date_formats():
     assert norm_date("20240102") == "2024-01-02"
     assert norm_date("2024-01-02") == "2024-01-02"
