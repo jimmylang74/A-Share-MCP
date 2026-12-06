@@ -3,4 +3,7 @@ AGENTS.md
 .codegraph/
 __pycache__/
 db/
+dist/
+packaging/
+
 
